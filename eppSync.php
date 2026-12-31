@@ -76,7 +76,7 @@ try
 
 try {
     // Fetch all domains
-    $stmt = $pdo->prepare('SELECT sld, tld FROM service_domain WHERE tld_registrar_id = :registrar');
+    $stmt = $pdo->prepare('SELECT id, sld, tld FROM service_domain WHERE tld_registrar_id = :registrar');
     $stmt->bindValue(':registrar', $registrar_id);
     $stmt->execute();
     $domains = $stmt->fetchAll(PDO::FETCH_ASSOC);
@@ -89,6 +89,14 @@ try {
     $stmtCheck->bindValue(':status', 'installed');
     $stmtCheck->execute();
     $count = (int)$stmtCheck->fetchColumn();
+    $registrarService = null;
+    if ($count > 0) {
+        try {
+            $registrarService = $di['mod_service']('registrar');
+        } catch (\Throwable $e) {
+            echo "Registrar module unavailable. Skipping registry update dates." . PHP_EOL;
+        }
+    }
 
     foreach ($domains as $domainRow) {
         $domain = rtrim($domainRow['sld'], '.') . '.' . ltrim($domainRow['tld'], '.');
@@ -275,6 +283,14 @@ try {
         }
 
         if ($count > 0) {
+            if ((int)$code === 1000 && !empty($domainInfo['upDate'])
+                && $registrarService && method_exists($registrarService, 'recordRegistryUpdate')) {
+                try {
+                    $registrarService->recordRegistryUpdate((int)$domainRow['id'], $domainInfo['upDate']);
+                } catch (\Throwable $e) {
+                    echo "Could not save registry update date for {$domain}. Check the Registrar module upgrade." . PHP_EOL;
+                }
+            }
             $roid = $domainInfo['roid'] ?? null;
             $registrant = $domainInfo['registrant'] ?? null;
             
