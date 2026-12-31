@@ -814,6 +814,22 @@ class Registrar_Adapter_EPP extends Registrar_AdapterAbstract
                 )
             );
 
+            // FOSSBilling calls getDomainDetails after a renewal and during manual sync.
+            global $di;
+            if ((int)($info['code'] ?? 0) === 1000 && !empty($info['upDate'])
+                && !empty($this->_order->service_id) && isset($di['mod_service'])) {
+                try {
+                    if ($di['mod_service']('extension')->isExtensionActive('mod', 'registrar')) {
+                        $service = $di['mod_service']('registrar');
+                        if (method_exists($service, 'recordRegistryUpdate')) {
+                            $service->recordRegistryUpdate((int)$this->_order->service_id, $info['upDate']);
+                        }
+                    }
+                } catch (\Throwable $e) {
+                    error_log("Could not save registry update date for {$domain_name}. Check the Registrar module upgrade.");
+                }
+            }
+
             return $domain;
         } catch (Registrar_Exception $e) {
             throw $e;
