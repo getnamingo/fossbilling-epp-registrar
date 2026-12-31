@@ -887,6 +887,9 @@ class Registrar_Adapter_EPP extends Registrar_AdapterAbstract
     {
         $this->getLog()->debug('Registering domain: ' . $domain->getName(). ' for '.$domain->getRegistrationPeriod(). ' years');
         $client = $domain->getContactRegistrar();
+        if (($this->config['registry_profile'] ?? 'generic') === 'PT' && !empty($this->config['min_data_set'])) {
+            throw new Registrar_Exception('PT registrations require the full contact data set.');
+        }
 
         $roFields = ($this->config['registry_profile'] ?? 'generic') === 'RO'
             ? $this->getRoContactFields($client)
@@ -944,13 +947,6 @@ class Registrar_Adapter_EPP extends Registrar_AdapterAbstract
 
                 $profile = $this->config['registry_profile'] ?? 'generic';
                 
-                $ptValidation = null;
-                if ($profile === 'PT') {
-                    $ptValidation = $this->getPtValidation(
-                        (string) ($client->getEmail() ?? '')
-                    );
-                }
-
                 $contactTypes = $contactTypeMap[$profile]
                     ?? $contactTypeMap['generic'];
 
@@ -969,7 +965,7 @@ class Registrar_Adapter_EPP extends Registrar_AdapterAbstract
                     }
                     $authInfoPw = $this->epp_random_auth_pw();
 
-                    $contactCreate = $epp->contactCreate([
+                    $contactParams = [
                         'id'              => $id,
                         'type'            => $contactPostalType,
                         'firstname'       => $client->getFirstName() ?? '',
@@ -1019,15 +1015,17 @@ class Registrar_Adapter_EPP extends Registrar_AdapterAbstract
                         'vat' => ($profile === 'PT' && $client->getCompanyNumber())
                             ? strtoupper($client->getCountry()) . $client->getCompanyNumber()
                             : null,
-                        'validated' => ($profile === 'PT') ? $ptValidation['validated']
-                            : null,
-                        'validatedDate' => ($profile === 'PT') ? $ptValidation['validatedDate']
-                            : null,
+                        'validated' => null,
+                        'validatedDate' => null,
                         // GE-only extras
                         'nin' => ($profile === 'GE')
                             ? ($client->getCompanyNumber() ? $client->getCompanyNumber() : ($client->getDocumentNr() ?? null))
                             : null,
-                    ]);
+                    ];
+                    if ($profile === 'PT') {
+                        $contactParams = array_replace($contactParams, $this->getPtValidation($contactParams));
+                    }
+                    $contactCreate = $epp->contactCreate($contactParams);
 
                     if (!empty($contactCreate['error'])) {
                         throw new Registrar_Exception((string)$contactCreate['error']);
@@ -1320,12 +1318,6 @@ class Registrar_Adapter_EPP extends Registrar_AdapterAbstract
         $client = $domain->getContactRegistrar();
         $profile = $this->config['registry_profile'] ?? 'generic';
         $contactPostalType = ($this->config['contact_postal_type'] ?? 'int') === 'loc' ? 'loc' : 'int';
-        $ptValidation = null;
-        if ($profile === 'PT') {
-            $ptValidation = $this->getPtValidation(
-                (string) ($client->getEmail() ?? '')
-            );
-        }
         try {
             $epp = $this->epp_client();
             $domain_name = $domain->getName();
@@ -1395,7 +1387,7 @@ class Registrar_Adapter_EPP extends Registrar_AdapterAbstract
                     continue;
                 }
 
-                $contactUpdate = $epp->contactUpdate([
+                $contactParams = [
                     'id'               => $id,
                     'type'             => $contactPostalType,
                     'firstname'        => $client->getFirstName(),
@@ -1413,9 +1405,19 @@ class Registrar_Adapter_EPP extends Registrar_AdapterAbstract
                             ? '+' . $cc . '.' . $tel
                             : '',
                     'email'            => $client->getEmail(),
-                    'validated' => ($profile === 'PT') ? $ptValidation['validated'] : null,
-                    'validatedDate' => ($profile === 'PT') ? $ptValidation['validatedDate'] : null,
-                ]);
+                    'validated' => null,
+                    'validatedDate' => null,
+                ];
+                if ($profile === 'PT') {
+                    // PT contact:update does not change VAT; bind the approval to the existing registry value.
+                    $registryContact = $epp->contactInfo(['contact' => $id]);
+                    if (!empty($registryContact['error']) || !isset($registryContact['vat'])) {
+                        throw new Registrar_Exception('Cannot verify the existing PT contact VAT.');
+                    }
+                    $contactParams['vat'] = $registryContact['vat'];
+                    $contactParams = array_replace($contactParams, $this->getPtValidation($contactParams));
+                }
+                $contactUpdate = $epp->contactUpdate($contactParams);
 
                 if (isset($contactUpdate['error'])) {
                     throw new Registrar_Exception((string)$contactUpdate['error']);
@@ -2491,7 +2493,7 @@ class Registrar_Adapter_EPP extends Registrar_AdapterAbstract
         return $values;
     }
 
-    private function getPtValidation(string $email): array
+    private function getPtValidation(array $contact): array
     {
         global $di;
 
@@ -2512,23 +2514,19 @@ class Registrar_Adapter_EPP extends Registrar_AdapterAbstract
             );
         }
 
-        $email = trim($email);
-
+        $email = trim((string) ($contact['email'] ?? ''));
         $statement = $di['pdo']->prepare(
-            'SELECT id FROM client WHERE email = :email LIMIT 1'
+            'SELECT id FROM client WHERE email = :email LIMIT 2'
         );
         $statement->execute(['email' => $email]);
-
-        $clientId = $statement->fetchColumn();
-
-        if (!$clientId) {
-            throw new Registrar_Exception(
-                'No FOSSBilling client was found for the PT contact email.'
-            );
+        $clientIds = $statement->fetchAll(\PDO::FETCH_COLUMN);
+        if (count($clientIds) !== 1) {
+            throw new Registrar_Exception('Cannot identify a unique FOSSBilling client for the PT contact email.');
         }
+        $clientId = $clientIds[0];
 
         $statement = $di['pdo']->prepare(
-            'SELECT is_validated, validation_checked_at
+            'SELECT is_validated, validation_method
              FROM domain_contact_validation
              WHERE client_id = :client_id
              ORDER BY validation_checked_at DESC
@@ -2538,17 +2536,48 @@ class Registrar_Adapter_EPP extends Registrar_AdapterAbstract
 
         $validation = $statement->fetch(\PDO::FETCH_ASSOC);
 
-        if (!$validation) {
+        return self::ptAttestation($contact, $validation ?: []);
+    }
+
+    private static function ptAttestation(array $contact, array $validation): array
+    {
+        // The date is part of the manual approval, not validation_checked_at:
+        // generic email workflows can refresh the latter independently.
+        $fields = ['type', 'firstname', 'lastname', 'companyname', 'address1', 'address2',
+            'address3', 'city', 'state', 'postcode', 'country', 'fullphonenumber', 'email', 'vat'];
+        $data = [];
+        foreach ($fields as $field) {
+            $data[$field] = (string) ($contact[$field] ?? '');
+        }
+        // Use the full name as transmitted by the EPP contact command.
+        $data['firstname'] .= ' ' . $data['lastname'];
+        unset($data['lastname']);
+        $hash = hash('sha256', json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
+        $method = (string) ($validation['validation_method'] ?? '');
+        $date = null;
+        if (preg_match('/\Apt_full_verified:(\d{4}-\d{2}-\d{2}):([a-f0-9]{64})\z/', $method, $match)
+            && hash_equals($hash, $match[2])) {
+            $parsed = \DateTimeImmutable::createFromFormat('!Y-m-d', $match[1], new \DateTimeZone('UTC'));
+            if ($parsed !== false && $parsed->format('Y-m-d') === $match[1]) {
+                $date = $parsed;
+            }
+        }
+
+        $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+        if ((int) ($validation['is_validated'] ?? 0) !== 1
+            || !filter_var($data['email'], FILTER_VALIDATE_EMAIL)
+            || trim($data['fullphonenumber']) === ''
+            || $date === null || $date > $now || $date->modify('+3 years') <= $now) {
             throw new Registrar_Exception(
-                'No contact-validation record was found for this client.'
+                'PT contact requires current full manual verification. After checking identity, '
+                . 'contact data, email and telephone, record method pt_full_verified:YYYY-MM-DD:' . $hash
+                . ' (actual UTC verification date).'
             );
         }
 
         return [
-            'validated' => (int) $validation['is_validated'] === 1
-                ? 'true'
-                : 'false',
-            'validatedDate' => str_replace(' ', 'T', (string) $validation['validation_checked_at']) . 'Z',
+            'validated' => 'true',
+            'validatedDate' => $date->format('Y-m-d\TH:i:s\Z'),
         ];
     }
 
