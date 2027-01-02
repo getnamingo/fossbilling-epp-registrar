@@ -192,6 +192,8 @@ if [[ -e "$foss_path/namingo" ]]; then
   [[ -d "$foss_path/namingo" ]] || die "$foss_path/namingo exists but is not a directory."
   need_cmd composer
   need_cmd runuser
+  "${SUDO[@]}" chown -R www-data:www-data -- "$foss_path/namingo"
+  "${SUDO[@]}" chmod -R u+rwX -- "$foss_path/namingo"
   "${SUDO[@]}" runuser -u www-data -- composer --working-dir="$foss_path/namingo" update --no-dev --no-interaction --no-progress
   info "Updated shared namingo/ dependencies."
 else
