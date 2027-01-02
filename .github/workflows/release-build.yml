@@ -26,7 +26,7 @@ jobs:
           set -euxo pipefail
           mkdir -p namingo
           cd namingo
-          composer require pinga/tembo --no-interaction --no-progress
+          composer require pinga/tembo --no-interaction --no-progress --update-no-dev
 
       - name: Build archives (repo root, includes namingo/vendor)
         run: |

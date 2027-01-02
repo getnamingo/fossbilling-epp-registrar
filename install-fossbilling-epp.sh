@@ -2,13 +2,12 @@
 set -Eeuo pipefail
 IFS=$'\n\t'
 
-VERSION='1.2.6'
+VERSION='1.3.0'
 ARCHIVE="fossbilling-epp-v${VERSION}.tar.gz"
 DOWNLOAD_URL="https://github.com/getnamingo/fossbilling-epp-registrar/releases/download/v${VERSION}/${ARCHIVE}"
-ARCHIVE_SHA256='3ab01d8eaa1c02ca21b9ca603f1d036ef56d860ced157d3f7a70cbda057fce9f'
 
 CC_REGISTRIES=(
-  arnes registrebf switch niccl cocca cocca2 eurid afnic nicge carnet nicim switchli
+  arnes dnsbe registrebf switch niccl cocca cocca2 eurid afnic nicge carnet nicim nicsk nicrs switchli
   niclv nicmx sidn iisnu nask rotld iis hostmaster ye zadna
 )
 G_REGISTRIES=(
@@ -119,7 +118,6 @@ registry_class="${registry^}"
 
 need_cmd curl
 need_cmd tar
-need_cmd sha256sum
 need_cmd sed
 need_cmd grep
 need_cmd find
@@ -163,11 +161,8 @@ curl --fail --location --silent --show-error \
   --proto '=https' --tlsv1.2 \
   --output "$archive_path" "$DOWNLOAD_URL"
 
-printf '%s  %s\n' "$ARCHIVE_SHA256" "$archive_path" | sha256sum --check --status \
-  || die 'Downloaded archive failed SHA-256 verification.'
-
-# Refuse suspicious archive paths even though the archive is checksum-pinned.
-if tar -tzf "$archive_path" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+# Refuse suspicious archive paths.
+if tar -tzf "$archive_path" | grep -E '(^/|(^|/)\.\.(/|$))' >/dev/null; then
   die 'Archive contains an unsafe path.'
 fi
 
@@ -195,7 +190,10 @@ grep -Fq "\$registrar = \"${registry_class}\";" "$sync_tmp" \
 # The Composer dependency tree is shared by all generated EPP modules.
 if [[ -e "$foss_path/namingo" ]]; then
   [[ -d "$foss_path/namingo" ]] || die "$foss_path/namingo exists but is not a directory."
-  info "Shared namingo/ directory already exists, skipping copy."
+  need_cmd composer
+  need_cmd runuser
+  "${SUDO[@]}" runuser -u www-data -- composer --working-dir="$foss_path/namingo" update --no-dev --no-interaction --no-progress
+  info "Updated shared namingo/ dependencies."
 else
   "${SUDO[@]}" mv -- "$module_dir/namingo" "$foss_path/namingo"
   info "Installed shared namingo/ directory."

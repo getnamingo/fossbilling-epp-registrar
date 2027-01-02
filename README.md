@@ -51,10 +51,13 @@ This module is designed to work with both gTLD and ccTLD registries and provides
 | Registry | TLDs | Profile | Status |
 |----------|----------|----------|----------|
 | DENIC | .de | DE | |
+| DNS Belgium | .be | BE | |
 | DOMREG | .lt | LT | |
 | FORTH-ICS | .gr, .ελ | GR | |
 | FRED | .cz/any | FRED | |
 | NORID | .no | NO | |
+| RNIDS | .rs/.срб | RS | |
+| SK-NIC | .sk | SK | |
 
 ### Paid Registry Support
 
@@ -219,3 +222,5 @@ If you find FOSSBilling EPP Registrar useful, consider donating:
 ## Licensing
 
 FOSSBilling EPP Registrar is licensed under the MIT License.
+
+Copyright is held by Association NAMINGO and the respective Namingo contributors.
